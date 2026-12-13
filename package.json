@@ -1,0 +1,16 @@
+{
+  "name": "checkout-order-reel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "14 s looping 9:16 reel: checkout page, card details, and one pill button that processes the payment and runs the delivery truck animation.",
+  "scripts": {
+    "build": "./build.sh",
+    "stills": "node tools/render.mjs stills",
+    "film": "node tools/render.mjs film",
+    "cover": "node tools/render.mjs cover"
+  },
+  "dependencies": {
+    "playwright": "1.59.1"
+  }
+}

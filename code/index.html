@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checkout to order: one-button reel</title>
+<style>
+@font-face{font-family:Inter;font-style:normal;font-weight:500;font-display:block;src:url(fonts/inter-latin-500-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:Inter;font-style:normal;font-weight:600;font-display:block;src:url(fonts/inter-latin-600-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:Inter;font-style:normal;font-weight:700;font-display:block;src:url(fonts/inter-latin-700-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:Inter;font-style:normal;font-weight:500;font-display:block;src:url(fonts/inter-latin-ext-500-normal.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:Inter;font-style:normal;font-weight:600;font-display:block;src:url(fonts/inter-latin-ext-600-normal.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:Inter;font-style:normal;font-weight:700;font-display:block;src:url(fonts/inter-latin-ext-700-normal.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+html,body{margin:0;height:100%;overflow:hidden;background:#E6E8ED;font-family:Inter,sans-serif;font-variant-numeric:tabular-nums}
+#stage{position:absolute;left:0;top:0;width:1080px;height:1920px;transform-origin:0 0}
+canvas{display:block;width:1080px;height:1920px}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c"></canvas></div>
+<script>
+'use strict';
+/* Reel: "This button pays, packs and ships."
+   Everything on screen comes from one pure function, render(t), t in seconds, LOOP = 14.
+   Live: requestAnimationFrame. Film: window.__FILM is set and the renderer calls render(t). */
+const W = 1080, H = 1920, LOOP = 14;
+const INK = '#0A0A0B', GREY = '#8A8D96', BLUE = '#1F6BF0', GREEN = '#12A26B', GREEN2 = '#30D158';
+const CARDBOARD = '#D9B98C', LIDC = '#E7CA9C', BANDC = '#C9A574';
+const FILM = !!window.__FILM;
+const cv = document.getElementById('c');
+let X = cv.getContext('2d'), DPR = 1;
+const ROOT = X;
+
+/* ---------- math ---------- */
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, p) => a + (b - a) * p;
+const P = (t, a, b) => clamp((t - a) / (b - a));
+const eo = p => 1 - Math.pow(1 - p, 3);                     // cubic ease-out (entrances)
+const eio = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+const ZETA = 0.75, ZW = 6.6;                                 // damping 0.75 -> about 2.8% overshoot
+function springRaw(p) {
+  const w = ZW / ZETA, wd = w * Math.sqrt(1 - ZETA * ZETA), e = Math.exp(-ZW * p);
+  return 1 - e * (Math.cos(wd * p) + ZW / wd * Math.sin(wd * p));
+}
+const SR1 = springRaw(1);
+const spring = p => p <= 0 ? 0 : p >= 1 ? 1 : springRaw(p) + (1 - SR1) * p * p * p;
+const bump = p => Math.sin(Math.PI * clamp(p));             // 0 -> 1 -> 0
+const lr = (A, B, p) => ({ x: lerp(A.x, B.x, p), y: lerp(A.y, B.y, p), w: lerp(A.w, B.w, p), h: lerp(A.h, B.h, p) });
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const mix = (a, b, p) => { const A = hex(a), B = hex(b); return 'rgb(' + A.map((v, i) => Math.round(v + (B[i] - v) * clamp(p))).join(',') + ')'; };
+
+/* ---------- drawing helpers ---------- */
+const pool = []; let depth = 0;
+function buffer() {
+  let c = pool[depth];
+  if (!c) { c = pool[depth] = document.createElement('canvas'); }
+  if (c.width !== cv.width || c.height !== cv.height) { c.width = cv.width; c.height = cv.height; }
+  return c;
+}
+/* group: draws fn() as one layer with opacity a, blur b (px) and scale s around (cx, cy) */
+function group(o, fn) {
+  const a = o.a ?? 1, b = o.b ?? 0, s = o.s ?? 1, cx = o.cx ?? 540, cy = o.cy ?? 960;
+  if (a <= 0.003) return;
+  const scaled = Math.abs(s - 1) > 1e-4;
+  if (a >= 0.997 && b < 0.05) {
+    X.save(); if (scaled) { X.translate(cx, cy); X.scale(s, s); X.translate(-cx, -cy); }
+    fn(); X.restore(); return;
+  }
+  const parent = X, c = buffer(), g = c.getContext('2d');
+  depth++;
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
+  g.setTransform(parent.getTransform());
+  X = g; X.save();
+  if (scaled) { X.translate(cx, cy); X.scale(s, s); X.translate(-cx, -cy); }
+  fn(); X.restore();
+  X = parent; depth--;
+  parent.save(); parent.setTransform(1, 0, 0, 1, 0, 0);
+  parent.globalAlpha = parent.globalAlpha * a;
+  if (b >= 0.05) parent.filter = `blur(${(b * DPR).toFixed(2)}px)`;
+  parent.drawImage(c, 0, 0); parent.restore();
+}
+/* swap in (p 0 -> 1): crossfade + blur 14 -> 0 + scale 0.95 -> 1 */
+const swapIn = (p, cx, cy) => { const e = eo(p); return { a: e, b: 14 * (1 - e), s: .95 + .05 * e, cx, cy }; };
+const swapOut = (p, cx, cy) => { const e = eo(p); return { a: 1 - e, b: 14 * e, s: 1 - .05 * e, cx, cy }; };
+function shade(blur, oy, col) {
+  const m = X.getTransform(), k = Math.hypot(m.a, m.b);
+  X.shadowColor = col; X.shadowBlur = blur * k; X.shadowOffsetX = 0; X.shadowOffsetY = oy * k;
+}
+function noShade() { X.shadowColor = 'transparent'; X.shadowBlur = 0; X.shadowOffsetY = 0; }
+function rr(x, y, w, h, r, fill) { X.beginPath(); X.roundRect(x, y, w, h, r); if (fill) { X.fillStyle = fill; X.fill(); } }
+const digitW = {};
+/* text with tabular figures (each digit gets the same advance) */
+function txt(s, x, y, o = {}) {
+  const f = `${o.w || 600} ${o.s || 32}px Inter`;
+  X.font = f; X.fillStyle = o.c || INK; X.textBaseline = 'alphabetic'; X.textAlign = 'left';
+  X.letterSpacing = (o.ls || 0) + 'px';
+  if (!(f in digitW)) digitW[f] = Math.max(...'0123456789'.split('').map(d => X.measureText(d).width));
+  const dw = digitW[f], parts = s.split(/(\d)/).filter(Boolean);
+  const ws = parts.map(p => /^\d$/.test(p) ? dw : X.measureText(p).width);
+  const total = ws.reduce((a, b) => a + b, 0);
+  let cx = o.al === 'center' ? x - total / 2 : o.al === 'right' ? x - total : x;
+  parts.forEach((p, i) => {
+    if (/^\d$/.test(p)) { X.textAlign = 'center'; X.fillText(p, cx + dw / 2, y); X.textAlign = 'left'; }
+    else X.fillText(p, cx, y);
+    cx += ws[i];
+  });
+  X.letterSpacing = '0px';
+  return total;
+}
+function chevron(x, y, rot, col) {
+  X.save(); X.translate(x, y); X.rotate(rot); X.strokeStyle = col || '#B4B8C1'; X.lineWidth = 3.5; X.lineCap = 'round'; X.lineJoin = 'round';
+  X.beginPath(); X.moveTo(-5, -10); X.lineTo(5, 0); X.lineTo(-5, 10); X.stroke(); X.restore();
+}
+function tick(cx, cy, size, p, col, lw) {
+  // check mark drawn with stroke-dashoffset
+  const pts = [[-0.42, 0.02], [-0.12, 0.32], [0.46, -0.3]].map(([a, b]) => [cx + a * size, cy + b * size]);
+  const len = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) + Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]);
+  if (p <= 0) return;
+  X.save(); X.strokeStyle = col; X.lineWidth = lw; X.lineCap = 'round'; X.lineJoin = 'round';
+  X.setLineDash([len, len]); X.lineDashOffset = len * (1 - p);
+  X.beginPath(); X.moveTo(...pts[0]); X.lineTo(...pts[1]); X.lineTo(...pts[2]); X.stroke(); X.restore();
+}
+
+/* ---------- assets ---------- */
+const logo = new Image(); let logoOK = false, iconWhite = null, iconColor = null, logoWhite = null;
+function prepLogo() {
+  const ICON_W = 106 / 394, iw = Math.round(logo.naturalWidth * ICON_W), ih = logo.naturalHeight;
+  const make = (w, white) => { const c = document.createElement('canvas'); c.width = w; c.height = ih; const g = c.getContext('2d');
+    g.drawImage(logo, 0, 0, w, ih, 0, 0, w, ih); if (white) { g.globalCompositeOperation = 'source-in'; g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, w, ih); } return c; };
+  iconWhite = make(iw, true); iconColor = make(iw, false); logoWhite = make(logo.naturalWidth, true);
+}
+/* brand mark: the logo's icon if a logo is set, otherwise a neutral shopping-bag icon */
+function mark(cx, cy, h, white) {
+  if (logoOK) { const c = white ? iconWhite : iconColor, w = h * c.width / c.height; X.drawImage(c, cx - w / 2, cy - h / 2, w, h); return; }
+  const col = white ? '#FFFFFF' : BLUE;
+  X.save(); X.translate(cx, cy);
+  rr(-0.4 * h, -0.2 * h, 0.8 * h, 0.66 * h, 0.14 * h, col);
+  X.strokeStyle = col; X.lineWidth = 0.1 * h; X.lineCap = 'round';
+  X.beginPath(); X.arc(0, -0.2 * h, 0.2 * h, Math.PI, 0); X.stroke();
+  X.restore();
+}
+function img(c, x, y, h, align) { if (!c) return; const w = h * c.width / c.height; X.drawImage(c, align === 'center' ? x - w / 2 : x, y, w, h); return w; }
+
+/* ---------- layout ---------- */
+const PAGE = { x: 90, y: 450, w: 900, h: 880 };
+const PBTN = { x: 130, y: 1162, w: 820, h: 128 };
+const SHEET = { x: 90, y: 430, w: 900, h: 968 };
+const CARDI = { x: 220, y: 528, w: 640, h: 404 };
+const F_NUM = { x: 140, y: 966, w: 800, h: 100 }, F_EXP = { x: 140, y: 1086, w: 390, h: 100 }, F_CVV = { x: 550, y: 1086, w: 390, h: 100 };
+const SBTN = { x: 140, y: 1222, w: 800, h: 120 };
+const HERO = { x: 100, y: 832, w: 880, h: 168 };
+const ORDER = { x: 100, y: 590, w: 880, h: 196 };
+const GROUND = HERO.y + 140;                         // truck lane inside the pill
+const NUM = '5241889023164410', EXP = '08/29', CVV = '382';
+const numT = k => 3.1 + k * 0.068 + Math.floor(k / 4) * 0.05;   // time digit k is typed
+const expT = k => 4.48 + k * 0.1, cvvT = k => 5.3 + k * 0.1;
+
+/* ---------- background, hook, logo ---------- */
+function background() {
+  const g = X.createRadialGradient(540, 860, 0, 540, 860, 1300);
+  g.addColorStop(0, '#FFFFFF'); g.addColorStop(1, '#EEF0F4');
+  X.fillStyle = g; X.fillRect(0, 0, W, H);
+}
+function hook() {
+  txt('This button pays,', 540, 318, { w: 700, s: 56, al: 'center', ls: -1.4 });
+  txt('packs and ships.', 540, 384, { w: 700, s: 56, al: 'center', ls: -1.4 });
+}
+function brand() { if (logoOK) img(logo, 540, 1440, 44, 'center'); }
+
+/* ---------- small icons ---------- */
+function sneaker(cx, cy, s) {
+  X.save(); X.translate(cx, cy); X.scale(s, s);
+  X.save(); X.filter = `blur(${10 * DPR * s}px)`; X.fillStyle = 'rgba(10,10,11,.16)';
+  X.beginPath(); X.ellipse(0, 92, 236, 14, 0, 0, Math.PI * 2); X.fill(); X.restore();
+  const upper = new Path2D();
+  upper.moveTo(-236, 50); upper.bezierCurveTo(-250, 4, -246, -56, -214, -92); upper.quadraticCurveTo(-150, -66, -96, -76);
+  upper.bezierCurveTo(-72, -80, -58, -112, -36, -120); upper.quadraticCurveTo(-18, -124, -8, -110);
+  upper.bezierCurveTo(44, -62, 112, -34, 176, -18); upper.bezierCurveTo(228, -6, 254, 18, 254, 50); upper.closePath();
+  X.fillStyle = BLUE; X.fill(upper);
+  X.save(); X.clip(upper); X.fillStyle = '#1757C9';
+  X.beginPath(); X.moveTo(-260, 60); X.lineTo(-260, -110); X.bezierCurveTo(-200, -60, -160, 0, -150, 60); X.closePath(); X.fill();
+  X.beginPath(); X.moveTo(120, 60); X.bezierCurveTo(140, 10, 180, -14, 260, -10); X.lineTo(260, 60); X.closePath(); X.fill();
+  X.fillStyle = 'rgba(255,255,255,.14)';
+  X.beginPath(); X.moveTo(-120, 40); X.bezierCurveTo(-60, -10, 20, -24, 110, -6); X.bezierCurveTo(30, -2, -40, 14, -96, 44); X.closePath(); X.fill();
+  X.restore();
+  X.fillStyle = '#123F94'; X.beginPath(); X.ellipse(-150, -78, 62, 12, 0.1, 0, Math.PI * 2); X.fill();
+  X.save(); X.strokeStyle = '#1757C9'; X.lineWidth = 26; X.lineCap = 'round';
+  X.beginPath(); X.moveTo(-22, -100); X.bezierCurveTo(20, -66, 60, -46, 104, -30); X.stroke(); X.restore();
+  [[-14, -92], [20, -69], [54, -51], [88, -37]].forEach(([x, y]) => { X.save(); X.translate(x, y); X.rotate(-0.95); rr(-15, -3.5, 30, 7, 3.5, '#FFFFFF'); X.restore(); });
+  rr(-246, 62, 500, 24, 12, '#1757C9'); rr(-252, 36, 512, 40, 20, '#FFFFFF');
+  X.restore();
+}
+function thumb(x, y, s) {
+  const g = X.createLinearGradient(0, y, 0, y + s); g.addColorStop(0, '#F3F5F9'); g.addColorStop(1, '#E2E7EF');
+  rr(x, y, s, s, s * 0.17, g); sneaker(x + s / 2 + 2, y + s / 2 - 2, s / 600);
+}
+function lockIcon(x, y, col, k = 1) {
+  X.save(); X.translate(x, y); X.scale(k, k); X.strokeStyle = col; X.lineWidth = 3; X.lineCap = 'round';
+  X.beginPath(); X.arc(0, -6, 6.5, Math.PI, 0); X.lineTo(6.5, 0); X.moveTo(-6.5, -6); X.lineTo(-6.5, 0); X.stroke();
+  rr(-10, -1, 20, 15, 4, col); X.restore();
+}
+function pinIcon(cx, cy) {
+  X.save(); X.translate(cx, cy); X.fillStyle = INK;
+  X.beginPath(); X.arc(0, -6, 12, Math.PI * 0.85, Math.PI * 0.15); X.lineTo(0, 16); X.closePath(); X.fill();
+  X.fillStyle = '#F2F4F7'; X.beginPath(); X.arc(0, -6, 4.5, 0, Math.PI * 2); X.fill(); X.restore();
+}
+
+/* ---------- 1. checkout page ---------- */
+function pageContent(o) {
+  group(o.head, () => {
+    rr(130, 478, 64, 64, 32, '#F2F4F7'); chevron(158, 510, Math.PI, INK);
+    txt('Checkout', 540, 522, { w: 700, s: 36, al: 'center', ls: -0.6 });
+    lockIcon(838, 512, GREY, 0.9); txt('Secure', 856, 522, { w: 500, s: 25, c: GREY });
+  });
+  group(o.product, () => {
+    thumb(130, 580, 176);
+    txt('Air Runner', 336, 628, { w: 700, s: 38, ls: -0.6 });
+    txt('Blue, UK 9', 336, 668, { w: 500, s: 26, c: GREY });
+    txt('₹2,499', 336, 734, { w: 700, s: 34 });
+    rr(800, 698, 150, 54, 27, '#F2F4F7');
+    txt('−', 834, 735, { w: 600, s: 30, al: 'center' }); txt('1', 875, 735, { w: 600, s: 28, al: 'center' }); txt('+', 916, 735, { w: 600, s: 30, al: 'center' });
+  });
+  group(o.ship, () => {
+    X.fillStyle = '#ECEEF2'; X.fillRect(130, 786, 820, 2);
+    rr(130, 816, 72, 72, 22, '#F2F4F7'); pinIcon(166, 854);
+    txt('Deliver to Home', 228, 846, { w: 600, s: 29 });
+    txt('14 Hill Road, Bandra West, Mumbai', 228, 884, { w: 500, s: 24, c: GREY });
+    chevron(934, 852, 0);
+    txt('Free delivery by Tue, 16 Dec', 228, 924, { w: 600, s: 23, c: GREEN });
+  });
+  group(o.sum, () => {
+    X.fillStyle = '#ECEEF2'; X.fillRect(130, 956, 820, 2);
+    txt('Subtotal', 130, 1002, { w: 500, s: 27, c: GREY }); txt('₹2,499', 950, 1002, { w: 600, s: 27, al: 'right' });
+    txt('Delivery', 130, 1046, { w: 500, s: 27, c: GREY }); txt('Free', 950, 1046, { w: 600, s: 27, c: GREEN, al: 'right' });
+    txt('Total', 130, 1112, { w: 700, s: 34 }); txt('₹2,499', 950, 1112, { w: 700, s: 38, al: 'right', ls: -0.6 });
+  });
+}
+function pill(b, col, press, ripple) {
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2, s = 1 - 0.03 * press;
+  X.save(); X.translate(cx, cy); X.scale(s, s); X.translate(-cx, -cy);
+  rr(b.x, b.y, b.w, b.h, b.h / 2, col);
+  if (ripple && ripple.p > 0 && ripple.p < 1) {
+    X.save(); X.clip(); X.fillStyle = `rgba(255,255,255,${.22 * (1 - ripple.p)})`;
+    X.beginPath(); X.arc(ripple.x, ripple.y, 40 + 600 * eo(ripple.p), 0, Math.PI * 2); X.fill(); X.restore();
+  }
+  X.restore();
+}
+function payLabel(b, a) {
+  if (a <= 0) return;
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  group({ a, b: 12 * (1 - a), s: .95 + .05 * a, cx, cy }, () => {
+    lockIcon(cx - 112, cy - 2, 'rgba(255,255,255,.85)', 1.05);
+    txt('Pay ₹2,499', cx + 18, cy + 13, { w: 600, s: 37, c: '#FFFFFF', al: 'center' });
+  });
+}
+function checkoutPage(t) {
+  if (t < 2.7) {
+    const out = P(t, 2.08, 2.7);
+    group(swapOut(out, 540, 890), () => {
+      shade(90, 40, 'rgba(10,10,11,.12)'); rr(PAGE.x, PAGE.y, PAGE.w, PAGE.h, 52, '#FFFFFF'); noShade();
+      pageContent({ head: {}, product: {}, ship: {}, sum: {} });
+      pill(PBTN, INK, bump(P(t, 1.82, 2.04)), { p: P(t, 1.9, 2.5), x: 780, y: 1226 });
+      payLabel(PBTN, 1);
+    });
+  } else if (t >= 12.6) {
+    // order card becomes the page again; the pill shrinks back into the Pay button
+    const ks = spring(P(t, 12.62, 13.35)), kb = spring(P(t, 12.62, 13.3));
+    const sh = lr(ORDER, PAGE, ks);
+    shade(lerp(50, 90, ks), lerp(20, 40, ks), 'rgba(10,10,11,.12)'); rr(sh.x, sh.y, sh.w, sh.h, lerp(40, 52, ks), '#FFFFFF'); noShade();
+    orderContent(t, 1 - eo(P(t, 12.6, 12.8)));
+    pageContent({ head: swapIn(P(t, 12.95, 13.4), 540, 510), product: swapIn(P(t, 13.0, 13.45), 540, 660),
+      ship: swapIn(P(t, 13.05, 13.5), 540, 860), sum: swapIn(P(t, 13.08, 13.55), 540, 1050) });
+    const b = lr(HERO, PBTN, kb);
+    pill(b, mix(GREEN, INK, eio(P(t, 12.62, 13.1))), 0, null);
+    deliveredLabel(b, t, 1 - eo(P(t, 12.6, 12.8)));
+    payLabel(b, eo(P(t, 13.1, 13.45)));
+  }
+}
+
+/* ---------- 2. card details sheet ---------- */
+function contactless(x, y, col) {
+  X.save(); X.strokeStyle = col; X.lineWidth = 3.5; X.lineCap = 'round';
+  [10, 19, 28].forEach(r => { X.beginPath(); X.arc(x - 14, y, r, -0.75, 0.75); X.stroke(); }); X.restore();
+}
+function chip(x, y) {
+  const g = X.createLinearGradient(x, y, x + 78, y + 58); g.addColorStop(0, '#F0DDAE'); g.addColorStop(1, '#C9A86A');
+  rr(x, y, 78, 58, 12, g);
+  X.strokeStyle = 'rgba(120,90,40,.35)'; X.lineWidth = 2;
+  X.beginPath(); X.moveTo(x, y + 20); X.lineTo(x + 26, y + 20); X.moveTo(x + 52, y + 20); X.lineTo(x + 78, y + 20);
+  X.moveTo(x, y + 38); X.lineTo(x + 26, y + 38); X.moveTo(x + 52, y + 38); X.lineTo(x + 78, y + 38);
+  X.roundRect(x + 26, y + 12, 26, 34, 6); X.stroke();
+}
+function cardFace(t, back) {
+  const { x, y, w, h } = CARDI;
+  const g = X.createLinearGradient(x, y, x + w, y + h);
+  g.addColorStop(0, '#0B1633'); g.addColorStop(0.55, '#173FA8'); g.addColorStop(1, '#1F6BF0');
+  rr(x, y, w, h, 34, g);
+  X.save(); X.clip();
+  const r = X.createRadialGradient(x + w * 0.85, y - 40, 0, x + w * 0.85, y - 40, w * 0.9);
+  r.addColorStop(0, 'rgba(255,255,255,.22)'); r.addColorStop(1, 'rgba(255,255,255,0)'); X.fillStyle = r; X.fillRect(x, y, w, h);
+  // light sweep across the card
+  [[2.45, 3.35], [5.38, 5.95], [6.18, 6.75]].forEach(([a, b]) => {
+    const p = P(t, a, b); if (p <= 0 || p >= 1) return;
+    const sx = lerp(x - 300, x + w + 300, eio(p)), sg = X.createLinearGradient(sx - 160, y, sx + 160, y + h);
+    sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(.5, 'rgba(255,255,255,.16)'); sg.addColorStop(1, 'rgba(255,255,255,0)');
+    X.fillStyle = sg; X.fillRect(x, y, w, h);
+  });
+  if (!back) {
+    if (logoOK) img(logoWhite, x + 40, y + 38, 40); else mark(x + 62, y + 58, 40, true);
+    contactless(x + w - 40, y + 60, 'rgba(255,255,255,.85)');
+    chip(x + 44, y + 126);
+    // number: placeholder zeros turn into the typed digits
+    X.font = '600 38px Inter'; const dw = Math.max(...'0123456789'.split('').map(d => X.measureText(d).width)) + 2;
+    for (let k = 0; k < 16; k++) {
+      const gx = x + 44 + Math.floor(k / 4) * (dw * 4 + 30) + (k % 4) * dw;
+      const a = eo(P(t, numT(k), numT(k) + 0.16));
+      if (a < 1) txt('0', gx + dw / 2, y + 266, { w: 600, s: 38, c: `rgba(255,255,255,${.28 * (1 - a)})`, al: 'center' });
+      if (a > 0) group({ a, b: 6 * (1 - a) }, () => txt(NUM[k], gx + dw / 2, y + 266 + 12 * (1 - a), { w: 600, s: 38, c: '#FFFFFF', al: 'center' }));
+    }
+    txt('CARD HOLDER', x + 44, y + 326, { w: 600, s: 17, c: 'rgba(255,255,255,.6)', ls: 1.5 });
+    txt('AARAV MEHTA', x + 44, y + 362, { w: 600, s: 26, c: '#FFFFFF', ls: 1 });
+    txt('EXPIRES', x + 470, y + 326, { w: 600, s: 17, c: 'rgba(255,255,255,.6)', ls: 1.5 });
+    const ea = eo(P(t, expT(0), expT(3) + 0.15));
+    if (ea < 1) txt('MM/YY', x + 470, y + 362, { w: 600, s: 26, c: `rgba(255,255,255,${.35 * (1 - ea)})`, ls: 1 });
+    if (ea > 0) group({ a: ea, b: 6 * (1 - ea) }, () => txt(EXP, x + 470, y + 362 + 10 * (1 - ea), { w: 600, s: 26, c: '#FFFFFF', ls: 1 }));
+  } else {
+    X.fillStyle = '#060A16'; X.fillRect(x, y + 52, w, 74);
+    rr(x + 40, y + 170, 430, 64, 10, 'rgba(255,255,255,.92)');
+    txt('CVV', x + w - 44, y + 160, { w: 600, s: 17, c: 'rgba(255,255,255,.6)', al: 'right', ls: 1.5 });
+    rr(x + 486, y + 170, 114, 64, 10, '#FFFFFF');
+    for (let k = 0; k < 3; k++) {
+      const a = eo(P(t, cvvT(k), cvvT(k) + 0.15)); if (a <= 0) continue;
+      group({ a }, () => txt(CVV[k], x + 516 + k * 27, y + 214 + 8 * (1 - a), { w: 700, s: 30, c: INK, al: 'center' }));
+    }
+    mark(x + w - 57, y + h - 53, 34, true);
+  }
+  X.restore();
+}
+function creditCard(t) {
+  // enters with a soft tilt, flips over for the CVV and back
+  const enter = spring(P(t, 2.3, 3.05));
+  const flip = t < 5.75 ? Math.PI * eio(P(t, 4.96, 5.46)) : Math.PI * (1 - eio(P(t, 5.75, 6.25)));
+  const sx = Math.abs(Math.cos(flip)), back = flip > Math.PI / 2;
+  const cx = CARDI.x + CARDI.w / 2, cy = CARDI.y + CARDI.h / 2;
+  group({ a: eo(P(t, 2.3, 2.6)), b: 14 * (1 - eo(P(t, 2.3, 2.7))) }, () => {
+    X.translate(cx, cy + 40 * (1 - enter)); X.rotate(-0.06 * (1 - enter)); X.scale(lerp(.9, 1, enter) * Math.max(sx, 0.002), lerp(.9, 1, enter) * (1 + 0.04 * Math.sin(flip))); X.translate(-cx, -cy);
+    shade(60, 30, 'rgba(23,63,168,.30)'); rr(CARDI.x, CARDI.y, CARDI.w, CARDI.h, 34, '#173FA8'); noShade();
+    cardFace(t, back);
+    if (flip > 0.01 && flip < Math.PI - 0.01) { X.globalAlpha = 0.35 * (1 - sx); rr(CARDI.x, CARDI.y, CARDI.w, CARDI.h, 34, '#050914'); }
+  });
+}
+function field(F, label, chars, times, focus, t) {
+  const f = clamp(focus);
+  if (f > 0) { shade(26, 6, `rgba(31,107,240,${.16 * f})`); }
+  rr(F.x, F.y, F.w, F.h, 22, mix('#F4F5F8', '#FFFFFF', f)); noShade();
+  if (f > 0) { X.save(); X.globalAlpha = f; X.strokeStyle = BLUE; X.lineWidth = 3; X.beginPath(); X.roundRect(F.x + 1.5, F.y + 1.5, F.w - 3, F.h - 3, 21); X.stroke(); X.restore(); }
+  txt(label, F.x + 28, F.y + 36, { w: 500, s: 22, c: f > 0.5 ? BLUE : GREY });
+  let cx = F.x + 28; const by = F.y + 78;
+  let n = 0;
+  for (let k = 0; k < chars.length; k++) {
+    const a = eo(P(t, times[k], times[k] + 0.1)); if (a <= 0) break;
+    X.save(); X.globalAlpha *= a; cx += txt(chars[k], cx, by, { w: 600, s: 32 }); X.restore(); n++;
+  }
+  if (n === 0) txt(label === 'Card number' ? '1234 1234 1234 1234' : label === 'Expiry' ? 'MM / YY' : '123', F.x + 28, by, { w: 500, s: 30, c: '#B9BDC6' });
+  if (f > 0.5) { const bl = 0.5 + 0.5 * Math.cos(t * Math.PI * 2 * 1.6); X.save(); X.globalAlpha = bl * f; rr(cx + 3, by - 28, 3, 34, 1.5, BLUE); X.restore(); }
+}
+function sheetContent(t, o) {
+  group(o.top, () => {
+    txt('Card details', 140, 500, { w: 700, s: 38, ls: -0.6 });
+    rr(880, 462, 60, 60, 30, '#F2F4F7');
+    X.save(); X.strokeStyle = INK; X.lineWidth = 3; X.lineCap = 'round'; X.beginPath(); X.moveTo(900, 482); X.lineTo(920, 502); X.moveTo(920, 482); X.lineTo(900, 502); X.stroke(); X.restore();
+  });
+  group(o.card, () => creditCard(t));
+  group(o.fields, () => {
+    const numChars = [], numTimes = [];
+    for (let k = 0; k < 16; k++) { if (k && k % 4 === 0) { numChars.push(' '); numTimes.push(numT(k)); } numChars.push(NUM[k]); numTimes.push(numT(k)); }
+    const fN = eo(P(t, 2.95, 3.1)) * (1 - eo(P(t, 4.36, 4.5)));
+    const fE = eo(P(t, 4.36, 4.5)) * (1 - eo(P(t, 4.9, 5.04)));
+    const fC = eo(P(t, 4.9, 5.04)) * (1 - eo(P(t, 5.95, 6.1)));
+    field(F_NUM, 'Card number', numChars, numTimes, fN, t);
+    field(F_EXP, 'Expiry', [...EXP], [expT(0), expT(1), expT(1), expT(2), expT(3)], fE, t);
+    field(F_CVV, 'CVV', [...CVV], [cvvT(0), cvvT(1), cvvT(2)], fC, t);
+  });
+}
+function cardSheet(t) {
+  const sl = spring(P(t, 2.08, 2.85)), sa = eo(P(t, 2.08, 2.3)), oy = (1 - sl) * 900;
+  if (t < 6.62) {
+    group({ a: sa }, () => {
+      X.translate(0, oy);
+      shade(90, 40, 'rgba(10,10,11,.12)'); rr(SHEET.x, SHEET.y, SHEET.w, SHEET.h, 52, '#FFFFFF'); noShade();
+      sheetContent(t, { top: {}, card: {}, fields: {} });
+      const en = eo(P(t, 6.1, 6.3));
+      pill(SBTN, mix('#BCD0F8', BLUE, en), bump(P(t, 6.46, 6.66)), { p: P(t, 6.55, 7.1), x: 780, y: 1282 });
+      payLabel(SBTN, 1);
+    });
+  }
+}
+
+/* ---------- 3. the pill does the rest ---------- */
+function orderContent(t, a) {
+  if (a <= 0) return;
+  group({ a, b: 12 * (1 - a), s: .96 + .04 * a, cx: 540, cy: 688 }, () => {
+    thumb(128, 618, 140);
+    txt('Air Runner', 296, 674, { w: 700, s: 36, ls: -0.6 });
+    txt('Order #20418', 296, 716, { w: 500, s: 25, c: GREY });
+    txt('₹2,499', 950, 674, { w: 700, s: 34, al: 'right' });
+    const d = eo(P(t, 11.0, 11.3));
+    if (d < 1) txt('Paid', 950, 716, { w: 600, s: 25, c: `rgba(18,162,107,${1 - d})`, al: 'right' });
+    if (d > 0) group({ a: d, b: 8 * (1 - d) }, () => txt('Order placed', 950, 716, { w: 600, s: 25, c: GREEN, al: 'right' }));
+  });
+}
+function trackP(t) {   // Paid (left end) -> Order placed (right end), filling while the truck does its job
+  return 0.03 * eo(P(t, 7.55, 7.8)) + 0.97 * eio(P(t, 8.0, 11.0));
+}
+function tracker(t, a) {
+  if (a.a <= 0) return;
+  group(a, () => {
+    const p = trackP(t), x0 = 120, x1 = 960, y = 1060;
+    rr(x0, y, x1 - x0, 10, 5, '#E3E6EC');
+    if (p > 0.001) { const g = X.createLinearGradient(x0, 0, x1, 0); g.addColorStop(0, BLUE); g.addColorStop(1, mix(BLUE, GREEN, eio(P(t, 10.6, 11.1)))); rr(x0, y, Math.max(10, (x1 - x0) * p), 10, 5, g); }
+    txt('Paid', x0, 1112, { w: 600, s: 26, c: mix('#A3A7B0', INK, eo(P(t, 7.55, 7.75))) });
+    txt('Order placed', x1, 1112, { w: 600, s: 26, c: mix('#A3A7B0', INK, clamp((p - 0.97) / 0.03)), al: 'right' });
+  });
+}
+function miniBox(cx, bottom, s) {
+  X.save(); X.translate(cx, bottom); X.scale(s, s);
+  rr(-30, -46, 60, 46, 6, CARDBOARD);
+  X.fillStyle = BANDC; X.fillRect(-30, -46, 60, 5);
+  rr(-32, -54, 64, 12, 4, LIDC);
+  rr(-32, -50, 64, 9, 3, BLUE);
+  mark(0, -45.5, 7, true);
+  X.restore();
+}
+function truck(x, rearOpen, ang, bob) {
+  X.save(); X.translate(x, GROUND); X.scale(1.22, 1.22);
+  X.save(); X.filter = `blur(${4 * DPR}px)`; X.fillStyle = 'rgba(0,0,0,.5)'; X.beginPath(); X.ellipse(4, 0, 86, 4, 0, 0, Math.PI * 2); X.fill(); X.restore();
+  X.translate(0, bob);
+  const sil = new Path2D();
+  sil.roundRect(-78, -92, 120, 72, [12, 8, 4, 8]);
+  sil.moveTo(38, -20); sil.lineTo(38, -64); sil.quadraticCurveTo(38, -70, 44, -70); sil.lineTo(66, -70);
+  sil.quadraticCurveTo(72, -70, 75, -64); sil.lineTo(90, -40); sil.quadraticCurveTo(94, -34, 94, -28); sil.lineTo(94, -24); sil.quadraticCurveTo(94, -20, 88, -20); sil.closePath();
+  X.fillStyle = '#FFFFFF'; X.fill(sil);
+  X.save(); X.clip(sil); X.fillStyle = '#DDE2EA'; X.fillRect(-90, -30, 200, 12); X.fillStyle = BLUE; X.fillRect(-90, -52, 200, 8); X.restore();
+  X.fillStyle = '#2B3140'; X.beginPath(); X.moveTo(46, -62); X.lineTo(66, -62); X.lineTo(80, -42); X.lineTo(46, -42); X.closePath(); X.fill();
+  rr(89, -38, 5, 8, 2, '#F7E3A4');
+  mark(-36, -73, 22, false);
+  if (rearOpen > 0.001) rr(-78, -88, 14 * rearOpen, 66, [8, 0, 0, 4], '#2E3442');
+  X.fillStyle = '#2B3140'; [-44, 58].forEach(wx => { X.beginPath(); X.arc(wx, -18, 19, Math.PI, 0); X.closePath(); X.fill(); });
+  [-44, 58].forEach(wx => {
+    X.save(); X.translate(wx, -14); rr(-14, -14, 28, 28, 14, '#14171C'); rr(-7, -7, 14, 14, 7, '#C9CED6');
+    X.rotate(ang); X.fillStyle = '#8B929E'; X.fillRect(-6, -1.5, 12, 3); X.rotate(Math.PI / 2); X.fillRect(-6, -1.5, 12, 3); X.restore();
+  });
+  X.restore();
+}
+function truckX(t) {
+  if (t < 9.55) return lerp(1130, 410, eo(P(t, 8.35, 8.95)));
+  return lerp(410, 1150, Math.pow(P(t, 9.55, 10.9), 2.2));
+}
+function deliveredLabel(b, t, a) {
+  if (a <= 0) return;
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2, k = b.h / HERO.h;
+  group({ a, b: 12 * (1 - a), s: .95 + .05 * a, cx, cy }, () => {
+    X.save(); X.translate(cx, cy); X.scale(k, k);
+    X.font = '600 40px Inter'; X.letterSpacing = '0px';
+    const tw = X.measureText('Order placed').width, total = 60 + 22 + tw, x0 = -total / 2;
+    rr(x0, -30, 60, 60, 30, '#FFFFFF');
+    tick(x0 + 30, 0, 34, eio(P(t, 11.12, 11.45)), GREEN, 5.5);
+    txt('Order placed', x0 + 82, 14, { w: 600, s: 40, c: '#FFFFFF' });
+    X.restore();
+  });
+}
+function hero(t) {
+  if (t < 6.62 || t >= 12.6) return;
+  const k = spring(P(t, 6.62, 7.3));
+  // the sheet becomes the order card
+  const sh = lr(SHEET, ORDER, k);
+  shade(lerp(90, 50, k), lerp(40, 20, k), 'rgba(10,10,11,.12)'); rr(sh.x, sh.y, sh.w, sh.h, lerp(52, 40, k), '#FFFFFF'); noShade();
+  const outP = P(t, 6.62, 6.9);
+  if (outP < 1) { X.save(); X.beginPath(); X.roundRect(sh.x, sh.y, sh.w, sh.h, lerp(52, 40, k)); X.clip(); sheetContent(t, { top: swapOut(outP, 540, 500), card: swapOut(outP, 540, 730), fields: swapOut(outP, 540, 1080) }); X.restore(); }
+  orderContent(t, eo(P(t, 7.0, 7.4)));
+  tracker(t, swapIn(P(t, 6.95, 7.3), 540, 1090));
+  // the pill
+  const b = lr(SBTN, HERO, spring(P(t, 6.62, 7.32)));
+  const done = eio(P(t, 10.95, 11.3));
+  const col = t < 7.2 ? mix(BLUE, INK, eio(P(t, 6.65, 7.1))) : mix(INK, GREEN, done);
+  const glow = P(t, 11.1, 12.0);
+  if (glow > 0 && glow < 1) { X.save(); X.globalAlpha = .4 * (1 - glow) ** 2; X.strokeStyle = GREEN2; X.lineWidth = 4; const e = 26 * eo(glow); X.beginPath(); X.roundRect(b.x - e, b.y - e, b.w + 2 * e, b.h + 2 * e, b.h / 2 + e); X.stroke(); X.restore(); }
+  shade(50, 22, `rgba(10,10,11,${.18 * k})`); pill(b, col, 0, null); noShade();
+  payLabel(b, 1 - eo(P(t, 6.62, 6.8)));
+  X.save(); X.beginPath(); X.roundRect(b.x, b.y, b.w, b.h, b.h / 2); X.clip();
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  // brand icon + processing
+  const pin = eo(P(t, 6.85, 7.15)), pout = eo(P(t, 7.85, 8.0));
+  if (pin > 0 && pout < 1) {
+    const a = pin * (1 - pout);
+    group({ a, b: 14 * (1 - a), s: .95 + .05 * a, cx, cy }, () => {
+      const ix = cx - 190, sp = spring(P(t, 6.85, 7.35));
+      X.save(); X.translate(ix, cy); X.scale(sp, sp); X.rotate(eio(P(t, 7.0, 7.8)) * Math.PI * 2);
+      mark(0, 0, 52, false); X.restore();
+      X.strokeStyle = 'rgba(255,255,255,.18)'; X.lineWidth = 4; X.beginPath(); X.arc(ix, cy, 46, 0, Math.PI * 2); X.stroke();
+      const r0 = t * 6; X.strokeStyle = '#FFFFFF'; X.lineCap = 'round'; X.beginPath(); X.arc(ix, cy, 46, r0, r0 + 1.6); X.stroke();
+      const s1 = eo(P(t, 7.5, 7.65));
+      if (s1 < 1) group({ a: 1 - s1, b: 10 * s1 }, () => txt('Processing payment', ix + 76, cy + 12, { w: 600, s: 34, c: '#FFFFFF' }));
+      if (s1 > 0) group({ a: s1, b: 10 * (1 - s1) }, () => txt('Payment received', ix + 76, cy + 12, { w: 600, s: 34, c: '#FFFFFF' }));
+    });
+  }
+  // the delivery, inside the pill
+  const lane = eo(P(t, 7.95, 8.25)) * (1 - eo(P(t, 10.9, 11.1)));
+  if (lane > 0) {
+    X.save(); X.globalAlpha *= lane;
+    const tx = truckX(t);
+    X.fillStyle = '#2A2D34'; X.fillRect(b.x, GROUND, b.w, 3);
+    // parcel drops in, then slides into the truck
+    const drop = spring(P(t, 8.0, 8.42));
+    const into = eio(P(t, 9.05, 9.4));
+    if (t >= 8.0 && t < 9.42) miniBox(lerp(250, 350, into), lerp(GROUND - 130, GROUND, drop) - 30 * into, 1.22);
+    const rear = eio(P(t, 8.9, 9.05)) * (1 - eio(P(t, 9.38, 9.52)));
+    const vx = (truckX(t + 1 / 60) - truckX(t - 1 / 60)) * 30;
+    truck(tx, rear, tx / 17, Math.sin(t * 2 * Math.PI * 4) * 1.2 * clamp(Math.abs(vx) / 400));
+    X.restore();
+  }
+  X.restore();
+  deliveredLabel(b, t, eo(P(t, 11.05, 11.4)));
+}
+
+/* ---------- cursor ---------- */
+function cursorPos(t) {
+  const OFF = [1160, 1700], PAYP = [790, 1226], SPAY = [790, 1282];
+  const glide = (A, B, p, bend) => { const e = eio(p), mx = (A[0] + B[0]) / 2 + bend[0], my = (A[1] + B[1]) / 2 + bend[1];
+    return [(1 - e) * (1 - e) * A[0] + 2 * (1 - e) * e * mx + e * e * B[0], (1 - e) * (1 - e) * A[1] + 2 * (1 - e) * e * my + e * e * B[1]]; };
+  if (t >= 13.3 || t < 1.75) { const tau = t >= 13.3 ? t - 13.3 : t + 0.7; return glide(OFF, PAYP, tau / 2.45, [40, -60]); }
+  if (t < 2.1) return PAYP;
+  if (t < 2.8) return glide(PAYP, OFF, P(t, 2.1, 2.8), [-20, 40]);
+  if (t < 5.9) return OFF;
+  if (t < 6.42) return glide(OFF, SPAY, P(t, 5.9, 6.42), [40, -60]);
+  if (t < 6.7) return SPAY;
+  if (t < 7.4) return glide(SPAY, OFF, P(t, 6.7, 7.4), [-20, 40]);
+  return OFF;
+}
+function cursor(t) {
+  const [x, y] = cursorPos(t);
+  if (x > W + 60 || y > H + 60) return;
+  const press = Math.max(bump(P(t, 1.82, 2.04)), bump(P(t, 6.46, 6.66)));
+  const r = 30 * (1 - 0.16 * press);
+  X.save(); shade(26, 10, 'rgba(10,10,11,.22)');
+  X.fillStyle = 'rgba(255,255,255,.96)'; X.beginPath(); X.arc(x, y, r, 0, Math.PI * 2); X.fill(); noShade();
+  X.strokeStyle = 'rgba(10,10,11,.08)'; X.lineWidth = 1.5; X.stroke();
+  X.restore();
+}
+
+/* ---------- render ---------- */
+function render(tIn) {
+  const t = ((tIn % LOOP) + LOOP) % LOOP;
+  X = ROOT; depth = 0;
+  X.setTransform(DPR, 0, 0, DPR, 0, 0); X.globalAlpha = 1; X.filter = 'none';
+  background();
+  hook();
+  checkoutPage(t);
+  if (t >= 2.08 && t < 6.62) cardSheet(t);
+  hero(t);
+  cursor(t);
+  brand();
+}
+window.render = render; window.LOOP = LOOP;
+
+function fit() {
+  if (FILM) return;
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  document.getElementById('stage').style.transform = `translate(${(innerWidth - W * s) / 2}px,${(innerHeight - H * s) / 2}px) scale(${s})`;
+}
+async function boot() {
+  DPR = window.devicePixelRatio || 1;
+  if (!FILM) DPR = Math.max(1, Math.min(2, DPR * Math.min(innerWidth / W, innerHeight / H) * 1.5));
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  fit(); addEventListener('resize', fit);
+  await Promise.all(['500', '600', '700'].map(w => document.fonts.load(`${w} 40px Inter`, 'Ab1₹…−')));
+  if (LOGO_SRC) { logo.src = LOGO_SRC; try { await logo.decode(); logoOK = true; prepLogo(); } catch (e) { logoOK = false; } }
+  window.READY = true;
+  if (FILM) return;
+  const q = new URLSearchParams(location.search);
+  if (q.has('t')) { render(+q.get('t')); return; }
+  const start = performance.now();
+  const loop = now => { render((now - start) / 1000); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+<script>
+/* Optional brand logo: a PNG data URL or file path. The left square part is used as the icon.
+   Empty string = a neutral bag icon is drawn and no logo is shown at the bottom. */
+const LOGO_SRC = "";
+boot();
+</script>
+</body>
+</html>
